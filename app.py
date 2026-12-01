@@ -21,14 +21,17 @@ EMBED_MODEL = "models/gemini-embedding-001"
 st.set_page_config(page_title="의료 AI 챗봇", page_icon="🩺", layout="centered")
 st.title("🩺 의료 문서 QA 챗봇")
 st.caption("PDF 업로드 → 바로 질문하기 (구글 API 키 필요)")
+st.caption("⚠️ 학습용 데모입니다. 진단이나 치료 결정에 사용할 수 없어요. "
+           "올린 PDF 내용과 질문은 답변을 만들기 위해 Google AI 로 전송돼요. 개인정보가 담긴 문서는 올리지 마세요.")
 
 # 사이드바: API 키 입력
+# 키는 os.environ(서버 전체가 공유) 에 넣지 않고, 이 사용자의 입력값으로만 씁니다.
+# → 여러 사람이 동시에 써도 서로의 키가 섞이거나 남의 키로 요금이 나가지 않아요.
 with st.sidebar:
     st.header("🔐 설정")
     api_key = st.text_input("Google AI Studio API 키", type="password")
     if api_key:
-        os.environ["GOOGLE_API_KEY"] = api_key
-        st.success("키가 저장되었습니다.")
+        st.success("키를 입력했어요. 이 브라우저 창에서만 쓰여요.")
 
 # 세션 상태 초기화
 for key, default in {"qa_chain": None, "history": [], "pdf_name": None}.items():
@@ -57,7 +60,7 @@ def format_docs(docs):
     return "\n\n".join(d.page_content for d in docs)
 
 
-def build_chain(pdf_bytes: bytes):
+def build_chain(pdf_bytes: bytes, api_key: str):
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
         tmp.write(pdf_bytes)
         tmp_path = tmp.name
@@ -70,12 +73,13 @@ def build_chain(pdf_bytes: bytes):
         chunk_size=800, chunk_overlap=150
     ).split_documents(docs)
 
-    emb = GoogleGenerativeAIEmbeddings(model=EMBED_MODEL)
+    # 키를 환경변수가 아니라 직접 넘긴다 (사용자마다 자기 키 사용)
+    emb = GoogleGenerativeAIEmbeddings(model=EMBED_MODEL, google_api_key=api_key)
     # persist_directory 없이 메모리에만 저장 (다른 PDF 내용이 섞이는 것 방지)
     vs = Chroma.from_documents(documents=chunks, embedding=emb)
     retriever = vs.as_retriever(search_kwargs={"k": 3})
 
-    llm = ChatGoogleGenerativeAI(model=LLM_MODEL, temperature=0)
+    llm = ChatGoogleGenerativeAI(model=LLM_MODEL, temperature=0, google_api_key=api_key)
 
     return (
         {"context": retriever | format_docs, "input": RunnablePassthrough()}
@@ -90,12 +94,12 @@ pdf_file = st.file_uploader("📄 의료 PDF 업로드", type="pdf", help="예: 
 
 # 새 PDF가 올라왔을 때만 처리
 if pdf_file and pdf_file.name != st.session_state.pdf_name:
-    if not os.environ.get("GOOGLE_API_KEY"):
+    if not api_key:
         st.warning("👈 먼저 왼쪽 사이드바에 Google API 키를 입력해 주세요.")
     else:
         with st.spinner("📚 문서 분석 중..."):
             try:
-                st.session_state.qa_chain = build_chain(pdf_file.getvalue())
+                st.session_state.qa_chain = build_chain(pdf_file.getvalue(), api_key)
                 st.session_state.pdf_name = pdf_file.name
                 st.session_state.history = []
                 st.rerun()
